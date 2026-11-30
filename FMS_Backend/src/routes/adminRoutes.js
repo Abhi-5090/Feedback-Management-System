@@ -57,6 +57,7 @@ import {
   archiveBatch,
   batchRounds,
   deleteBatch,
+  purgePhaseFeedback,
 } from '../controllers/batchController.js';
 
 import {
@@ -129,6 +130,9 @@ router.post('/batches/:id/passcode', admin, rotatePasscode);
 router.get('/batches/:id/rounds', admin, batchRounds);
 router.patch('/batches/:id/archive', admin, archiveBatch);
 router.delete('/batches/:id', admin, deleteBatch);
+/* Narrower than deleting the cohort: one phase's responses, for one subject
+   or all of them. Gated in the controller — see why. */
+router.post('/batches/:id/feedback/purge', admin, purgePhaseFeedback);
 
 // Audit trail (admin only) — who did what, when.
 /* ── Phases ───────────────────────────────────────────────────────────────

@@ -63,6 +63,10 @@ export const ParametersAPI = {
 };
 
 export const BatchesAPI = {
+  /* Deletes one phase's responses for one cohort. Irreversible and gated —
+     see the controller for what it refuses and why. */
+  purgePhase: (id, body) =>
+    api.post(`/batches/${id}/feedback/purge`, body).then((r) => r.data),
   // Paginated + filterable: { batches, page, limit, total, pages, filters }.
   list: (params = {}) => api.get('/batches', { params }).then((r) => r.data),
   create: (body) => api.post('/batches', body).then((r) => r.data.batch),

@@ -74,4 +74,24 @@ export function AuthProvider({ children }) {
   );
 }
 
-export const useAuth = () => useContext(AuthContext);
+/**
+ * Safe outside the provider, like usePhaseScope and useOrgScope.
+ *
+ * It returned null, so every component that destructured it crashed when
+ * rendered on its own — in a test, in isolation, anywhere above the provider.
+ * Two components hit that trap before it was worth fixing here rather than
+ * guarding at each call site: a missing provider should mean "nobody is
+ * signed in", which is both true and the safe reading, not a thrown error.
+ */
+const SIGNED_OUT = Object.freeze({
+  user: null,
+  organization: null,
+  memberships: [],
+  membershipRole: null,
+  loading: false,
+  login: async () => {},
+  logout: async () => {},
+  refresh: async () => {},
+});
+
+export const useAuth = () => useContext(AuthContext) || SIGNED_OUT;

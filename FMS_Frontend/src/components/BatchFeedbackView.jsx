@@ -6,6 +6,8 @@ import Card, { EmptyState } from './Card.jsx';
 import StatTile, { ratingTone } from './StatTile.jsx';
 import { SkeletonBlock } from './Spinner.jsx';
 import ExportButtons from './ExportButtons.jsx';
+import PurgePhaseFeedback from './PurgePhaseFeedback.jsx';
+import { useAuth } from '../auth/AuthContext.jsx';
 import CommentsFeed from './CommentsFeed.jsx';
 import CollectionPicker, { Reloading } from './CollectionPicker.jsx';
 import ParamBarChart from './charts/ParamBarChart.jsx';
@@ -128,6 +130,10 @@ function ClassBreakdownCard({ c, basePath }) {
  * happens server-side (a trainer only sees their own classes here).
  */
 export default function BatchFeedbackView({ fetcher, exportPath, exportName, backTo, basePath, reloadKey }) {
+  /* The membership role, not the account's: somebody who mentors at one
+     college may administer another, and this view is reached in both. */
+  const { membershipRole, user } = useAuth();
+  const canPurge = (membershipRole || user?.role) === 'admin' || user?.role === 'superadmin';
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
@@ -140,6 +146,10 @@ export default function BatchFeedbackView({ fetcher, exportPath, exportName, bac
      no in-app history to return to. */
   const backTarget = location.state?.from || backTo;
   const [data, setData] = useState(null);
+  /* Bumped after a purge so the figures on screen stop describing responses
+     that no longer exist. A counter rather than reusing reloadKey, which
+     identifies WHAT to load — see the note on the effect below. */
+  const [refetch, setRefetch] = useState(0);
   const [error, setError] = useState(null);
   /* Which collection window to show; null means all of them combined.
      Held here rather than by the page so the picker and the data it drives
@@ -196,7 +206,7 @@ export default function BatchFeedbackView({ fetcher, exportPath, exportName, bac
     };
     // toast is a stable context value; reloadKey identifies WHAT to load and
     // `round` WHICH collection of it.
-  }, [reloadKey, round, toast]);
+  }, [reloadKey, round, refetch, toast]);
 
   if (error) {
     return (
@@ -260,7 +270,21 @@ export default function BatchFeedbackView({ fetcher, exportPath, exportName, bac
             {round != null ? ' responses in this collection' : ` / ${b?.expectedCount || '∞'} responses`}
           </p>
         </div>
-        <ExportButtons path={exportPath} baseName={exportName} />
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <ExportButtons path={exportPath} baseName={exportName} />
+          {/* Admins only. The same view serves mentors, who may read their
+              feedback and change nothing — the server refuses them regardless,
+              but offering a control that will be refused is its own kind of
+              lie. */}
+          {canPurge && (
+            <PurgePhaseFeedback
+              batchId={b?.id || b?._id}
+              batchName={b?.name}
+              isOpen={isOpen}
+              onPurged={() => setRefetch((n) => n + 1)}
+            />
+          )}
+        </div>
       </div>
 
       {/* Which week's feedback to look at. Above everything it scopes, so it is

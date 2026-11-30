@@ -1,4 +1,6 @@
+import mongoose from 'mongoose';
 import { Batch } from '../models/Batch.js';
+import { Phase } from '../models/Phase.js';
 import { Class } from '../models/Class.js';
 import { User } from '../models/User.js';
 import { DeviceLock } from '../models/DeviceLock.js';
@@ -543,4 +545,115 @@ export const deleteBatch = asyncHandler(async (req, res) => {
     entityName: batch.name,
   });
   res.json({ deleted: true });
+});
+
+/**
+ * POST /api/v1/batches/:id/feedback/purge   { phase, classId?, confirm }
+ *
+ * Delete one phase's feedback for one cohort.
+ *
+ * THIS DESTROYS ANONYMOUS TESTIMONY. There is no author to ask again, no
+ * export that reconstructs it, and nobody who can say what was written. So it
+ * is scoped as narrowly as the request allows, and gated like the only other
+ * irreversible action in the product:
+ *
+ *   - A PHASE IS REQUIRED. "Delete this cohort's feedback" with no phase is a
+ *     different and much larger act, and it is not reachable from here — an
+ *     admin who wants that is describing deleting the cohort, which has its
+ *     own route and its own refusals.
+ *   - THE COHORT MUST BE LOCKED. Purging while responses are arriving races
+ *     the submissions it is counting, and leaves a total that was never true
+ *     at any instant.
+ *   - THE COUNT MUST BE TYPED BACK, which is the difference between
+ *     confirming and acknowledging.
+ *
+ * DEVICE LOCKS ARE DELIBERATELY LEFT ALONE. They are the record that a round
+ * happened, and they do not stand in the way of re-collecting: the batch's
+ * round counter is mixed into every signature, so re-opening the cohort
+ * produces entirely different hashes and every student can answer again.
+ * Deleting them would destroy a second piece of history to solve a problem
+ * that does not exist.
+ */
+export const purgePhaseFeedback = asyncHandler(async (req, res) => {
+  const batch = await Batch.findById(req.params.id);
+  if (!batch) throw notFound('Cohort not found');
+
+  const { phase, classId, confirm } = req.body || {};
+
+  if (!phase) {
+    throw badRequest(
+      "Choose which phase to delete. Clearing a cohort's entire history is a different action.",
+      'PHASE_REQUIRED'
+    );
+  }
+  if (batch.status === 'open') {
+    throw badRequest(
+      'Lock the cohort first — deleting while responses are arriving would race the submissions it is counting.',
+      'STILL_OPEN'
+    );
+  }
+
+  /* 'unassigned' is a real selection — feedback belonging to no phase — and
+     not an absence. It is also the one an admin most often wants to clear. */
+  const phaseMatch =
+    phase === 'unassigned' ? { phase: null } : { phase: new mongoose.Types.ObjectId(String(phase)) };
+
+  const scope = { batch: batch._id, ...phaseMatch };
+  if (classId) scope.class = new mongoose.Types.ObjectId(String(classId));
+
+  /* Counted BEFORE deleting. Afterwards there is nothing left to count, and
+     an audit entry carrying a number nobody can verify is worth little. */
+  const [responses, withComments] = await Promise.all([
+    Feedback.countDocuments(scope),
+    Feedback.countDocuments({ ...scope, comment: { $exists: true, $ne: '' } }),
+  ]);
+
+  if (responses === 0) {
+    return res.json({ deleted: 0, message: 'There is no feedback for that phase in this cohort.' });
+  }
+  if (String(confirm ?? '').trim() !== String(responses)) {
+    throw badRequest(
+      `Type ${responses} to confirm. That is how many anonymous responses will be destroyed.`,
+      'CONFIRM_REQUIRED'
+    );
+  }
+
+  const phaseDoc =
+    phase === 'unassigned' ? null : await Phase.findById(phase).select('name').lean();
+
+  const result = await Feedback.deleteMany(scope);
+
+  /* The cohort's live counter describes the CURRENT round, so it is recomputed
+     rather than decremented: within a batch each student answers every subject
+     once, so the number who answered is the MAX row count across its subjects.
+     Subtracting rows would overstate the loss for a multi-subject cohort —
+     the same arithmetic that makes 1259 rows and 993 students both correct. */
+  const perClass = await Feedback.aggregate([
+    { $match: { batch: batch._id, round: batch.round } },
+    { $group: { _id: '$class', n: { $sum: 1 } } },
+  ]);
+  batch.submittedCount = perClass.length ? Math.max(...perClass.map((r) => r.n)) : 0;
+  await batch.save();
+
+  recordAudit(req, {
+    action: 'feedback.purge_phase',
+    entity: 'batch',
+    entityId: batch._id,
+    entityName: batch.name,
+    meta: {
+      phase: phase === 'unassigned' ? 'unassigned' : String(phase),
+      phaseName: phaseDoc?.name || 'Unassigned',
+      classId: classId ? String(classId) : null,
+      responses: result.deletedCount,
+      withComments,
+      submittedCountAfter: batch.submittedCount,
+    },
+  });
+
+  res.json({
+    deleted: result.deletedCount,
+    withComments,
+    phaseName: phaseDoc?.name || 'Unassigned',
+    submittedCount: batch.submittedCount,
+  });
 });
